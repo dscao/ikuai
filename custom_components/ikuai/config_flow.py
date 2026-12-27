@@ -737,7 +737,7 @@ class IkuaiOptionsFlowHandler(config_entries.OptionsFlow):
                     else:
                         self._temp_trackers.update({k: v for k, v in current_config.items() if v["type"] == "mac"})
             else:
-                self._temp_trackers = {} 
+                self._temp_trackers = current_config.copy()
 
             def parse_item(item_str):
                 item_str = item_str.strip()
