@@ -139,14 +139,32 @@ class IkuaiConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         header = {"Content-Type": "application/json;charset=UTF-8"}
         json_body = {"username": username, "passwd": passwd, "pass": pas}
         try:
-            response = requests.post(host + LOGIN_URL, json=json_body, headers=header, verify=False, timeout=5)
+            response = requests.post(
+                host + LOGIN_URL, json=json_body, headers=header, verify=False, timeout=5
+            )
             if response.status_code != 200:
                 return {"status": "error", "error": "cannot_connect"}
+
             resdata = response.json()
-            if resdata.get("Result") == 10001:
+            _LOGGER.debug("iKuai login response: %s", resdata)
+
+            # 1. 检查新版 (code) 与旧版 (Result) 的错误状态码
+            if isinstance(resdata, dict):
+                # 旧版登录失败（如 Result == 10001，正常登录通常为 10000）
+                if "Result" in resdata and resdata.get("Result") != 10000:
+                    return {"status": "error", "error": "invalid_auth"}
+                # 新版 4.0 登录失败（正常为 code == 0）
+                if "code" in resdata and resdata.get("code") != 0:
+                    return {"status": "error", "error": "invalid_auth"}
+
+            # 2. 核心兜底：必须成功获取到 sess_key 才算登录成功
+            sess_key = response.cookies.get("sess_key")
+            if not sess_key:
                 return {"status": "error", "error": "invalid_auth"}
-            return {"status": "success", "sess_key": response.cookies.get("sess_key")}
-        except Exception:
+
+            return {"status": "success", "sess_key": sess_key}
+        except Exception as e:
+            _LOGGER.error("Error trying to login to iKuai: %s", e)
             return {"status": "error", "error": "cannot_connect"}
 
     async def async_step_menu(self, user_input=None):

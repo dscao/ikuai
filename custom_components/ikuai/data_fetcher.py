@@ -327,3 +327,212 @@ class DataFetcher:
                         self._datarefreshtimes[target_id] = curr + 1
 
         return new_data
+
+
+    async def _fetch_text_url(self, url, github_proxy=""):
+        """下载远程 IP 列表文件，支持可选的 github-proxy 前缀。"""
+        target_url = url.strip()
+        if github_proxy and (
+            "raw.githubusercontent.com" in target_url or "github.com" in target_url
+        ):
+            proxy_prefix = github_proxy.rstrip("/") + "/"
+            if not target_url.startswith(proxy_prefix):
+                target_url = proxy_prefix + target_url
+
+        _LOGGER.info("Fetching IP list from: %s", target_url)
+        try:
+            async with timeout(60):
+                async with self._session_client.get(target_url) as response:
+                    if response.status != 200:
+                        _LOGGER.error("Failed to download %s, status: %s", target_url, response.status)
+                        return None
+                    return await response.text()
+        except Exception as e:
+            _LOGGER.error("Error downloading IP list from %s: %s", target_url, e)
+            return None
+
+    @staticmethod
+    def _parse_ip_list(raw_text, is_ipv6=False):
+        """清洗注释和空行，按 IPv4 / IPv6 过滤。"""
+        ips = []
+        for line in raw_text.splitlines():
+            if "#" in line:
+                line = line.split("#", 1)[0]
+            ip = line.strip()
+            if not ip:
+                continue
+            if is_ipv6 and ":" in ip:
+                ips.append(ip)
+            elif not is_ipv6 and ":" not in ip:
+                ips.append(ip)
+        return ips
+
+    @staticmethod
+    def _build_group_name(tag, index):
+        """
+        构造分组名称，遵循爱快 4.0 的 15 字符长度限制。
+        格式: IKB{tag}{index}，超长自动截断 tag。
+        """
+        prefix = "IKB"
+        suffix = str(index)
+        max_tag_len = 15 - len(prefix) - len(suffix)
+        safe_tag = tag.strip()[:max_tag_len]
+        return f"{prefix}{safe_tag}{suffix}"
+
+    async def async_update_ip_group(
+        self,
+        sess_key,
+        tag,
+        url,
+        is_ipv6=False,
+        max_records=1000,
+        fixed_chunks=0,
+        github_proxy="",
+        add_wait=1.0,
+    ):
+        """
+        更新爱快 4.0 的 IPv4 (type=0) 或 IPv6 (type=1) 分组。
+        采用固定分片 + 占位保活模式，永不删除已有分组，防止破坏端口分流/ACL 引用。
+        """
+        raw_text = await self._fetch_text_url(url, github_proxy)
+        if raw_text is None:
+            return {"success": False, "error": "download_failed"}
+
+        ips = self._parse_ip_list(raw_text, is_ipv6=is_ipv6)
+        if not ips:
+            _LOGGER.warning(
+                "No valid %s addresses found for tag '%s'",
+                "IPv6" if is_ipv6 else "IPv4",
+                tag,
+            )
+            return {"success": False, "error": "empty_list"}
+
+        obj_type = 1 if is_ipv6 else 0
+        val_key = "ipv6" if is_ipv6 else "ip"
+        # RFC 5737 / RFC 3849 保留文档测试地址，无害且不会被正常业务命中
+        placeholder_ip = "2001:db8::1" if is_ipv6 else "192.0.2.1"
+
+        header = {
+            "Cookie": f"username={self._username}; login=1; sess_key={sess_key}",
+            "Content-Type": "application/json;charset=UTF-8",
+        }
+        api_url = self._host + ACTION_URL
+
+        # 1. 查询现有分组
+        show_body = {
+            "func_name": "route_object",
+            "action": "show",
+            "param": {
+                "TYPE": "total,data",
+                "limit": "0,1000",
+                "FILTER1": f"type,=,{obj_type}",
+            },
+        }
+        res = await self.requestpost_json(api_url, header, show_body)
+        if isinstance(res, dict) and res.get("Result") == 10014:
+            return 401
+
+        data_block = self._get_data_block(res)
+        existing_list = data_block.get("data", []) if isinstance(data_block, dict) else []
+
+        # 匹配当前 tag 对应的已有分片: {index: (id, group_name)}
+        prefix_base = f"IKB{tag.strip()}"
+        existing_map = {}
+        for item in existing_list:
+            gname = str(item.get("group_name", "")).strip()
+            if gname.startswith(prefix_base):
+                rest = gname[len(prefix_base):]
+                if rest.isdigit():
+                    existing_map[int(rest)] = (item["id"], gname)
+
+        # 2. 计算实际分片与最终保留的分片总数
+        chunk_size = max(1, int(max_records))
+        chunks = [ips[i : i + chunk_size] for i in range(0, len(ips), chunk_size)]
+        actual_chunks = len(chunks)
+        max_existing_idx = max(existing_map.keys(), default=0)
+
+        # 取三者最大值：实际需要分片数、用户指定的固定分片数、路由器中已存在的最大分片序号
+        target_chunks = max(actual_chunks, int(fixed_chunks), max_existing_idx)
+
+        if fixed_chunks > 0 and actual_chunks > fixed_chunks:
+            _LOGGER.warning(
+                "%s group '%s' needed %d chunks (exceeded fixed_chunks=%d). "
+                "New shard(s) will be created; please check your routing/ACL rules or increase max_records.",
+                "IPv6" if is_ipv6 else "IPv4",
+                tag,
+                actual_chunks,
+                fixed_chunks,
+            )
+
+        _LOGGER.info(
+            "Updating %s group '%s': %d IPs -> %d active chunks, %d total kept chunks (placeholder=%s)",
+            "IPv6" if is_ipv6 else "IPv4",
+            tag,
+            len(ips),
+            actual_chunks,
+            target_chunks,
+            placeholder_ip,
+        )
+
+        # 3. 逐片更新、新增或占位保活（不再执行任何 del 操作）
+        for idx in range(1, target_chunks + 1):
+            if idx <= actual_chunks:
+                current_ips = chunks[idx - 1]
+                is_placeholder = False
+            else:
+                current_ips = [placeholder_ip]
+                is_placeholder = True
+
+            group_value = [{val_key: ip, "comment": ""} for ip in current_ips]
+
+            if idx in existing_map:
+                obj_id, existing_name = existing_map[idx]
+                body = {
+                    "func_name": "route_object",
+                    "action": "edit",
+                    "param": {
+                        "id": obj_id,
+                        "group_name": existing_name,
+                        "type": obj_type,
+                        "group_value": group_value,
+                        "comment": "",
+                    },
+                }
+                _LOGGER.info(
+                    "[%d/%d] Editing group %s (ID: %s)%s",
+                    idx,
+                    target_chunks,
+                    existing_name,
+                    obj_id,
+                    " [placeholder]" if is_placeholder else "",
+                )
+            else:
+                gname = self._build_group_name(tag, idx)
+                body = {
+                    "func_name": "route_object",
+                    "action": "add",
+                    "param": {
+                        "group_name": gname,
+                        "type": obj_type,
+                        "group_value": group_value,
+                        "comment": "",
+                    },
+                }
+                _LOGGER.info(
+                    "[%d/%d] Adding group %s%s",
+                    idx,
+                    target_chunks,
+                    gname,
+                    " [placeholder]" if is_placeholder else "",
+                )
+
+            await self.requestpost_json(api_url, header, body)
+            if add_wait > 0:
+                await asyncio.sleep(add_wait)
+
+        return {
+            "success": True,
+            "total_ips": len(ips),
+            "active_chunks": actual_chunks,
+            "total_chunks": target_chunks,
+        }

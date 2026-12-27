@@ -1,0 +1,101 @@
+update_ip_group:
+  name: 更新爱快 IPv4 分组
+  description: 从指定 URL 下载 IPv4 列表并同步更新到爱快 4.0 的 IP 分组（固定分片占位保活，不删除已有分组）。
+  fields:
+    tag:
+      name: 分组标签 (Tag)
+      description: 建议不超过 10 个字符，系统会自动添加前缀和分片序号（如 IKB国内1）。
+      required: false
+      default: "国内"
+      example: "国内"
+      selector:
+        text:
+    url:
+      name: 规则列表 URL
+      description: 纯文本 IPv4/CIDR 列表地址。
+      required: false
+      default: "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/text/cn.txt"
+      example: "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/text/cn.txt"
+      selector:
+        text:
+    max_records:
+      name: 单分组最大条数
+      description: 每个 IP 分组写入的最大条目数（爱快限制 1000，4.0 实测可设为 1000~2450）。
+      default: 1000
+      selector:
+        number:
+          min: 100
+          max: 5000
+          mode: box
+    fixed_chunks:
+      name: 固定分片数量 (可选)
+      description: 预留的固定分组个数（设为 0 表示仅保持已有分片不被删除）。
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 50
+          mode: box
+    github_proxy:
+      name: GitHub 加速前缀 (可选)
+      description: 仅对 github.com / raw.githubusercontent.com 生效，留空则直连。
+      example: "https://gh-proxy.com/"
+      selector:
+        text:
+    host:
+      name: 目标路由器地址 (可选)
+      description: 多台爱快时指定更新哪一台（如 http://192.168.9.1），留空则更新所有已添加的爱快。
+      example: "http://192.168.9.1"
+      selector:
+        text:
+
+update_ipv6_group:
+  name: 更新爱快 IPv6 分组
+  description: 从指定 URL 下载 IPv6 列表并同步更新到爱快 4.0 的 IPv6 分组（固定分片占位保活，不删除已有分组）。
+  fields:
+    tag:
+      name: 分组标签 (Tag)
+      description: 建议不超过 10 个字符，系统会自动添加前缀和分片序号（如 IKB国内v61）。
+      required: false
+      default: "国内v6"
+      example: "国内v6"
+      selector:
+        text:
+    url:
+      name: 规则列表 URL
+      description: 纯文本 IPv6/CIDR 列表地址。
+      required: false
+      default: "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/text/cn.txt"
+      example: "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/text/cn.txt"
+      selector:
+        text:
+    max_records:
+      name: 单分组最大条数
+      description: 每个 IPv6 分组写入的最大条目数（爱快限制 1000，4.0 实测可设为 1000~1600）。
+      default: 1000
+      selector:
+        number:
+          min: 100
+          max: 5000
+          mode: box
+    fixed_chunks:
+      name: 固定分片数量 (可选)
+      description: 预留的固定分组个数（设为 0 表示仅保持已有分片不被删除）。
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 50
+          mode: box
+    github_proxy:
+      name: GitHub 加速前缀 (可选)
+      description: 仅对 github.com / raw.githubusercontent.com 生效，留空则直连。
+      example: "https://gh-proxy.com/"
+      selector:
+        text:
+    host:
+      name: 目标路由器地址 (可选)
+      description: 多台爱快时指定更新哪一台，留空则更新所有已添加的爱快。
+      example: "http://192.168.9.1"
+      selector:
+        text:

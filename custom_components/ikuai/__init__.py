@@ -70,6 +70,63 @@ async def async_setup(hass: HomeAssistant, config: Config) -> bool:
         _LOGGER.info("No custom switches configured in configuration.yaml.")
     # Store the configurations in hass.data
     hass.data[DOMAIN]["custom_switches"] = custom_switches_config
+    
+    SERVICE_UPDATE_IP_GROUP = "update_ip_group"
+    SERVICE_UPDATE_IPV6_GROUP = "update_ipv6_group"
+
+    SERVICE_IP_GROUP_SCHEMA = vol.Schema({
+        vol.Required("tag"): cv.string,
+        vol.Required("url"): cv.string,
+        vol.Optional("max_records", default=1000): vol.All(vol.Coerce(int), vol.Range(min=1, max=10000)),
+        vol.Optional("fixed_chunks", default=0): vol.All(vol.Coerce(int), vol.Range(min=0, max=50)),
+        vol.Optional("github_proxy", default=""): cv.string,
+        vol.Optional("host"): cv.string,
+    })
+    
+    async def _handle_update_group(call, is_ipv6: bool):
+        tag = call.data["tag"]
+        url = call.data["url"]
+        max_records = call.data["max_records"]
+        github_proxy = call.data["github_proxy"]
+        target_host = call.data.get("host")
+        fixed_chunks = call.data["fixed_chunks"]
+
+        for entry_data in hass.data.get(DOMAIN, {}).values():
+            if not isinstance(entry_data, dict) or COORDINATOR not in entry_data:
+                continue
+            coordinator: IKUAIDataUpdateCoordinator = entry_data[COORDINATOR]
+            if target_host and coordinator.host.rstrip("/") != target_host.rstrip("/"):
+                continue
+            await coordinator.async_update_ip_group(
+                tag=tag,
+                url=url,
+                is_ipv6=is_ipv6,
+                max_records=max_records,
+                fixed_chunks=fixed_chunks,
+                github_proxy=github_proxy,
+            )
+
+    async def handle_update_ip_group(call):
+        await _handle_update_group(call, is_ipv6=False)
+
+    async def handle_update_ipv6_group(call):
+        await _handle_update_group(call, is_ipv6=True)
+
+    if not hass.services.has_service(DOMAIN, SERVICE_UPDATE_IP_GROUP):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_UPDATE_IP_GROUP,
+            handle_update_ip_group,
+            schema=SERVICE_IP_GROUP_SCHEMA,
+        )
+    if not hass.services.has_service(DOMAIN, SERVICE_UPDATE_IPV6_GROUP):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_UPDATE_IPV6_GROUP,
+            handle_update_ipv6_group,
+            schema=SERVICE_IP_GROUP_SCHEMA,
+        )
+        
     return True
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -115,6 +172,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     }
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    
+    
+
 
     return True
 
@@ -206,3 +266,24 @@ class IKUAIDataUpdateCoordinator(DataUpdateCoordinator):
             if result == 401:
                 self._token_expire_time = 0
             return result
+
+    async def async_update_ip_group(
+        self, tag, url, is_ipv6=False, max_records=1000, fixed_chunks=0, github_proxy=""
+    ):
+        if not self._allow_login:
+            return None
+        sess_key = await self.get_access_token()
+        if not sess_key:
+            return None
+        result = await self._fetcher.async_update_ip_group(
+            sess_key=sess_key,
+            tag=tag,
+            url=url,
+            is_ipv6=is_ipv6,
+            max_records=max_records,
+            fixed_chunks=fixed_chunks,
+            github_proxy=github_proxy,
+        )
+        if result == 401:
+            self._token_expire_time = 0
+        return result
